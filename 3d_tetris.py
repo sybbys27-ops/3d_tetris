@@ -1,10 +1,12 @@
 from ursina import *
-from ursina.shaders import lit_with_shadows_shader
+from ursina.shaders import lit_with_shadows_shader, unlit_shader
 import random
 
 app = Ursina()
 
 # Frame the board from the floor to the tallest newly spawned piece.
+BOARD_LAYERS = 15
+BOARD_CEILING = BOARD_LAYERS - 0.5
 BOARD_CENTER = Vec3(4.5, 8.5, 4.5)
 VIEWS = {'1': (32, -25, 0), '2': (0, 0, 0), '3': (90, 0, 0)}
 cam = EditorCamera(position=BOARD_CENTER, move_speed=0, pan_speed=(0, 0),
@@ -46,19 +48,24 @@ for index in range(11):
     Entity(model='cube', position=(4.5, 0.012, edge),
            scale=(10, 0.015, 0.025), color=color.rgb(58, 68, 82))
 
-# 모서리 기둥 4개
-pillars = [
-    Entity(model='cube', scale=(0.1, 15, 0.1), position=(-0.5, 7.5, -0.5), color=color.dark_gray),
-    Entity(model='cube', scale=(0.1, 15, 0.1), position=(9.5, 7.5, -0.5), color=color.dark_gray),
-    Entity(model='cube', scale=(0.1, 15, 0.1), position=(-0.5, 7.5, 9.5), color=color.dark_gray),
-    Entity(model='cube', scale=(0.1, 15, 0.1), position=(9.5, 7.5, 9.5), color=color.dark_gray),
-]
+# A ruler separates individual layers, with longer marks every five layers.
+ruler_color = color.rgb(177, 197, 219)
+ceiling_color = color.rgb(255, 196, 87)
+for x in (-0.5, 9.5):
+    for z in (-0.5, 9.5):
+        Entity(model='cube', position=(x, BOARD_CEILING / 2, z),
+               scale=(0.04, BOARD_CEILING, 0.04), color=ruler_color, shader=unlit_shader)
 
-# 상단 테두리 프레임
-Entity(model='cube', scale=(10, 0.1, 0.1), position=(4.5, 15, -0.5), color=color.dark_gray)
-Entity(model='cube', scale=(10, 0.1, 0.1), position=(4.5, 15, 9.5), color=color.dark_gray)
-Entity(model='cube', scale=(0.1, 0.1, 10), position=(-0.5, 15, 4.5), color=color.dark_gray)
-Entity(model='cube', scale=(0.1, 0.1, 10), position=(9.5, 15, 4.5), color=color.dark_gray)
+for layer in range(1, BOARD_LAYERS):
+    tick_width = 0.85 if layer % 5 == 0 else 0.35
+    Entity(model='cube', position=(-0.5 - tick_width / 2, layer - 0.5, -0.5),
+           scale=(tick_width, 0.045, 0.07), color=ruler_color, shader=unlit_shader)
+
+for edge in (-0.5, 9.5):
+    Entity(model='cube', position=(4.5, BOARD_CEILING, edge),
+           scale=(10, 0.075, 0.075), color=ceiling_color, shader=unlit_shader)
+    Entity(model='cube', position=(edge, BOARD_CEILING, 4.5),
+           scale=(0.075, 0.075, 10), color=ceiling_color, shader=unlit_shader)
 
 # 4. 3D 테트리스 블록 형상 정의 (7개 형태)
 SHAPES = [
@@ -90,6 +97,17 @@ score = 0
 game_over = False
 
 score_text = Text(text=f'Score: {score}', position=window.top_left + Vec2(0.025, -0.045), scale=2, color=color.cyan)
+height_text = Text(position=window.top_left + Vec2(0.025, -0.10), scale=1.4)
+
+def update_stack_height():
+    height = max((y + 1 for _, y, _ in locked_blocks), default=0)
+    remaining = max(0, BOARD_LAYERS - height)
+    height_text.text = f'Height: {height} / {BOARD_LAYERS}  |  {remaining} layers left'
+    height_text.color = ceiling_color if remaining <= 3 else color.white
+    return height
+
+update_stack_height()
+
 instructions = Text(
     text="Arrows: Move   Q / W / E: Rotate   Space: Drop\n1 / 2 / 3: View   Right drag: Orbit   Wheel: Zoom",
     origin=(0, 0), position=(0, -0.43), scale=1.1, color=color.white
@@ -126,7 +144,7 @@ def new_block():
     shape = SHAPES[shape_idx]
     block_color = COLORS[shape_idx]
     
-    start_pos = (5, 14, 5)
+    start_pos = (5, BOARD_LAYERS - 1, 5)
     test_pos = get_world_positions(start_pos, shape)
     if check_collision(test_pos):
         trigger_game_over()
@@ -203,7 +221,8 @@ def restart_game():
     for cube in locked_blocks.values():
         destroy(cube)
     locked_blocks.clear()
-    
+    update_stack_height()
+
     # 2. 게임오버 UI 제거
     for ui in game_over_uis:
         destroy(ui)
@@ -229,7 +248,7 @@ def check_layer_clear():
     global score
     cleared_layers = []
     
-    for y in range(15):
+    for y in range(BOARD_LAYERS):
         count = sum(1 for (wx, wy, wz) in locked_blocks.keys() if wy == y)
         if count == 100:  # 10x10 가득 찬 경우
             cleared_layers.append(y)
@@ -307,6 +326,8 @@ def lock_current_block():
         
     # 레이어 클리어 체크
     check_layer_clear()
+    if update_stack_height() > BOARD_LAYERS:
+        trigger_game_over()
 
 def input(key):
     if key in VIEWS:
