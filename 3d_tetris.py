@@ -4,11 +4,23 @@ import random
 
 app = Ursina()
 
-# --- [수정] EditorCamera 객체를 직접 제어하도록 설정 ---
-cam = EditorCamera()
-cam.position = (5, 7.5, 5)   # 카메라가 공전할 기준점 (게임판 중앙)
-cam.distance = 35            # 카메라와의 거리 (휠 조작 가능)
-cam.rotation = (30, -30, 0)  # 초기 회전 각도설정
+# Frame the board from the floor to the tallest newly spawned piece.
+BOARD_CENTER = Vec3(4.5, 8.5, 4.5)
+VIEWS = {'1': (32, -25, 0), '2': (0, 0, 0), '3': (90, 0, 0)}
+cam = EditorCamera(position=BOARD_CENTER, move_speed=0, pan_speed=(0, 0),
+                   rotate_around_mouse_hit=False)
+
+def set_view(rotation):
+    cam.position = BOARD_CENTER
+    cam.rotation = rotation
+    cam.smoothing_helper.rotation = rotation
+    camera.z = cam.target_z = -36
+    camera.orthographic = True
+    # Leave space for the HUD and allow the view to fit narrow windows.
+    aspect = app.win.get_x_size() / max(1, app.win.get_y_size())
+    camera.fov = cam.target_fov = 27 / min(1, aspect)
+
+set_view(VIEWS['1'])
 
 # 2. 광원 설정
 sun = DirectionalLight()
@@ -25,6 +37,14 @@ floor = Entity(
     color=color.gray,
     shader=lit_with_shadows_shader
 )
+
+# Mark the ten landing cells along each axis without affecting collisions.
+for index in range(11):
+    edge = index - 0.5
+    Entity(model='cube', position=(edge, 0.012, 4.5),
+           scale=(0.025, 0.015, 10), color=color.rgb(58, 68, 82))
+    Entity(model='cube', position=(4.5, 0.012, edge),
+           scale=(10, 0.015, 0.025), color=color.rgb(58, 68, 82))
 
 # 모서리 기둥 4개
 pillars = [
@@ -69,10 +89,10 @@ game_over_uis = [] # 게임오버 UI들 담아둘 리스트
 score = 0
 game_over = False
 
-score_text = Text(text=f'Score: {score}', position=(-0.85, 0.45), scale=2, color=color.cyan)
+score_text = Text(text=f'Score: {score}', position=window.top_left + Vec2(0.025, -0.045), scale=2, color=color.cyan)
 instructions = Text(
-    text="Move: Arrows | Rotate: Q(X), W(Y), E(Z) | Drop: Space\nCamera View: 1(Quarter), 2(Front), 3(Top) | Mouse R-Click drag to rotate | Restart: R",
-    position=(-0.85, -0.42), scale=1.3, color=color.white
+    text="Arrows: Move   Q / W / E: Rotate   Space: Drop\n1 / 2 / 3: View   Right drag: Orbit   Wheel: Zoom",
+    origin=(0, 0), position=(0, -0.43), scale=1.1, color=color.white
 )
 
 def rotate_points_x(points):
@@ -139,7 +159,8 @@ def new_block():
         g_cube = Entity(
             parent=ghost_parent,
             model='cube',
-            color=color.rgba(255, 255, 255, 0.15),
+            color=Color(block_color.r, block_color.g, block_color.b, 0.55),
+            scale=0.94,
             position=offset,
             texture='white_cube'
         )
@@ -147,22 +168,22 @@ def new_block():
         
     update_ghost()
 
+def landing_y(block):
+    target_y = block.y
+    while not check_collision(get_world_positions(
+        (block.x, target_y - 1, block.z), block.local_points
+    )):
+        target_y -= 1
+    return target_y
+
 def update_ghost():
     if not current_block or not ghost_parent:
         return
-        
-    # 가이드라인(고스트) 위치 업데이트
-    target_y = current_block.y
-    while True:
-        next_y = target_y - 1
-        test_pos = get_world_positions((current_block.x, next_y, current_block.z), current_block.local_points)
-        if check_collision(test_pos):
-            break
-        target_y = next_y
-        
-    # 고스트 부모 위치 동기화
+
+    target_y = landing_y(current_block)
+    ghost_parent.enabled = target_y < current_block.y
     ghost_parent.position = (current_block.x, target_y, current_block.z)
-    
+
     # 고스트 자식 큐브 로컬 위치 동기화
     for i, offset in enumerate(current_block.local_points):
         ghost_cubes[i].position = offset
@@ -265,6 +286,7 @@ def update():
             lock_current_block()
         else:
             current_block.y = new_y
+            update_ghost()
 
 def lock_current_block():
     global current_block, ghost_parent
@@ -287,21 +309,9 @@ def lock_current_block():
     check_layer_clear()
 
 def input(key):
-    global current_block, game_over, cam
-    
-    # 1. 카메라 시점 전환은 게임오버나 블록 상태 상관없이 작동하도록 처리
-    if key == '1': # 기본 쿼터뷰
-        cam.position = (5, 7.5, 5)
-        cam.distance = 35
-        cam.rotation = (30, -30, 0)
-    elif key == '2': # 정면 뷰
-        cam.position = (5, 7.5, 5)
-        cam.distance = 30
-        cam.rotation = (0, 0, 0)
-    elif key == '3': # 탑뷰
-        cam.position = (5, 0, 5)
-        cam.distance = 30
-        cam.rotation = (90, 0, 0)
+    if key in VIEWS:
+        set_view(VIEWS[key])
+        return
 
     # 2. 게임 오버 시 R키를 눌러 재시작 처리
     if game_over:
@@ -312,14 +322,19 @@ def input(key):
     if not current_block:
         return
 
-    dx, dz = 0, 0
-    if key == 'left arrow': dx = -1
-    if key == 'right arrow': dx = 1
-    if key == 'up arrow': dz = 1
-    if key == 'down arrow': dz = -1
-    
-    # 1. X/Z축 이동 조작
-    if dx != 0 or dz != 0:
+    if key in ('left arrow', 'right arrow', 'up arrow', 'down arrow'):
+        # Snap screen directions to the nearest pair of board axes.
+        right = camera.right
+        if abs(right.x) >= abs(right.z):
+            right_x, right_z = (1 if right.x >= 0 else -1), 0
+        else:
+            right_x, right_z = 0, (1 if right.z >= 0 else -1)
+        dx, dz = {
+            'left arrow': (-right_x, -right_z),
+            'right arrow': (right_x, right_z),
+            'up arrow': (-right_z, right_x),
+            'down arrow': (right_z, -right_x),
+        }[key]
         new_x = current_block.x + dx
         new_z = current_block.z + dz
         test_pos = get_world_positions((new_x, current_block.y, new_z), current_block.local_points)
@@ -348,14 +363,7 @@ def input(key):
 
     # 3. Space 하드 드롭
     if key == 'space':
-        target_y = current_block.y
-        while True:
-            next_y = target_y - 1
-            test_pos = get_world_positions((current_block.x, next_y, current_block.z), current_block.local_points)
-            if check_collision(test_pos):
-                break
-            target_y = next_y
-        current_block.y = target_y
+        current_block.y = landing_y(current_block)
         lock_current_block()
 
 new_block()
